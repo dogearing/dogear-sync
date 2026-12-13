@@ -10,8 +10,7 @@ One Cloudflare Worker, one R2 bucket (`BLOBS`), one D1 database (`DB`), zero run
 
 ## Deploy
 
-<!-- TODO: replace OWNER with the GitHub account once the public repository exists. -->
-[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/OWNER/dogear-sync)
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/dogearing/dogear-sync)
 
 1. In DogEar, choose to set up sync on your own Cloudflare. DogEar shows a
    **setup code**.
