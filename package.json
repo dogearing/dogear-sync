@@ -1,0 +1,40 @@
+{
+  "name": "dogear-sync",
+  "version": "0.1.0",
+  "private": true,
+  "description": "DogEar's two-Mac sync server: a Cloudflare Worker you deploy into your own account. One R2 bucket, one D1 database, zero runtime dependencies. It stores encrypted bytes it cannot read.",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "deploy": "npm run db:migrations:apply && wrangler deploy",
+    "db:migrations:apply": "wrangler d1 migrations apply DB --remote",
+    "dev": "wrangler d1 migrations apply DB --local && wrangler dev",
+    "test": "vitest run && npm run test:config",
+    "test:config": "node --test scripts/*.test.mjs",
+    "test:watch": "vitest",
+    "typecheck": "tsc --noEmit",
+    "deploy:dry": "wrangler deploy --dry-run"
+  },
+  "cloudflare": {
+    "bindings": {
+      "SETUP_CODE": {
+        "description": "Paste the setup code shown in DogEar's window. Do not make one up: DogEar generated it, and only the Mac that shows it can claim this server. It must be at least 43 characters."
+      },
+      "BLOBS": {
+        "description": "Where DogEar's encrypted batches, snapshots and recordings are kept. Cloudflare cannot read them; neither can this Worker."
+      },
+      "DB": {
+        "description": "The list of your Macs (hashes of their tokens, never the tokens) and how far each one's log has got."
+      }
+    }
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-pool-workers": "^0.23.0",
+    "@cloudflare/workers-types": "^5.20260905.1",
+    "typescript": "^5.9.0",
+    "vitest": "^4.1.12",
+    "wrangler": "^4.168.0"
+  }
+}

@@ -1,0 +1,42 @@
+# dogear-sync — the ONE declaration of this Worker's infrastructure.
+#
+# Deployed by a DogEar user into their OWN Cloudflare account, with the
+# "Deploy to Cloudflare" button in README.md. Nobody else runs it.
+#
+# Two bindings, R2 `BLOBS` and D1 `DB`, and nothing else. Neither carries a
+# resource id: the deploy button (and `wrangler deploy`'s automatic
+# provisioning) creates the bucket and the database in the user's account and
+# writes their ids into the user's own copy of this file. The names below are
+# only defaults the deploy form offers.
+#
+# One secret, `SETUP_CODE`, set by the deploy form (see `.dev.vars.example`
+# and package.json's "cloudflare" field). It is not declared here.
+#
+# scripts/wrangler-config.test.mjs fails if another binding appears or if
+# observability / Logpush is switched on.
+name = "dogear-sync"
+main = "src/index.ts"
+compatibility_date = "2026-08-01"
+# `nodejs_compat` is deliberately NOT enabled: zero runtime dependencies,
+# standard Request/Response only.
+# The user has no domain of their own: the Worker answers on
+# https://dogear-sync.<their subdomain>.workers.dev.
+workers_dev = true
+preview_urls = false
+# No Logpush: request logs go nowhere.
+logpush = false
+
+# OFF, on purpose. With it on, Cloudflare would keep a log line per request
+# (an IP, a path with a device id and a batch number, a time) in the user's
+# account. README.md "What the server sees" promises it is off.
+[observability]
+enabled = false
+
+[[r2_buckets]]
+binding = "BLOBS"
+bucket_name = "dogear-sync"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "dogear-sync"
+migrations_dir = "migrations"

@@ -1,0 +1,5 @@
+# The deploy button asks for this (package.json "cloudflare.bindings" has the
+# text it shows). Paste the setup code DogEar's window shows; never make one
+# up. The Worker refuses a code shorter than 43 characters, so leaving this
+# empty leaves the server unclaimable rather than open.
+SETUP_CODE=
