@@ -1,21 +1,48 @@
 import { env } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 
+import { createPairing } from "../src/db";
 import { LABEL_B, UNKNOWN_TOKEN, call, claim, errorOf, pairing, postJson, twoDevices } from "./harness";
 
 const pair = (code: string, label = LABEL_B) => postJson("/v1/pair", { code, device_label: label });
 
+/** The same id with a different (wrong) secret. */
+function wrongSecret(code: string, n = 0): string {
+  const [id, ...secret] = code.split("-");
+  const flipped = secret.join("").replace(/./g, (ch, i) => (i === n % 12 ? (ch === "0" ? "1" : "0") : ch));
+  return [id, flipped.slice(0, 4), flipped.slice(4, 8), flipped.slice(8)].join("-");
+}
+
+/** A different id with the same secret. */
+function otherId(code: string, taken: string[]): string {
+  const [, ...secret] = code.split("-");
+  const id = ["ZZZZ", "YYYY", "XXXX"].find((c) => !taken.includes(c))!;
+  return [id, ...secret].join("-");
+}
+
+const idOf = (code: string): string => code.split("-")[0]!;
+
 describe("POST /v1/pairings", () => {
-  it("gives a live device a code valid for 600 seconds, storing only its hash", async () => {
+  it("gives a live device an id-plus-secret code valid for 600 seconds, storing only the secret's hash", async () => {
     const a = await claim();
     const response = await call("POST", "/v1/pairings", { token: a.token });
     expect(response.status).toBe(200);
     const body = (await response.json()) as { code: string; expires_s: number };
     expect(body.expires_s).toBe(600);
-    expect(body.code).toMatch(/^[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}$/);
-    const row = await env.DB.prepare("SELECT * FROM pairings").first<{ code_hash: string; expires_ms: number; created_ms: number }>();
-    expect(JSON.stringify(row)).not.toContain(body.code.replace(/-/g, ""));
-    expect(row!.expires_ms - row!.created_ms).toBe(600_000);
+    expect(body.code).toMatch(/^[0-9A-HJKMNP-TV-Z]{4}(-[0-9A-HJKMNP-TV-Z]{4}){3}$/);
+    const row = await env.DB.prepare("SELECT * FROM pairings").first<Record<string, unknown>>();
+    const [id, ...secret] = body.code.split("-");
+    expect(row!.pairing_id).toBe(id);
+    for (const part of secret) expect(JSON.stringify(row)).not.toContain(part);
+    expect(row!.secret_hash).toMatch(/^[0-9a-f]{64}$/);
+    expect((row!.expires_ms as number) - (row!.created_ms as number)).toBe(600_000);
+  });
+
+  it("gives a fresh id when the one drawn is taken by a live code", async () => {
+    const a = await claim();
+    const ids = ["AAAA", "AAAA", "BBBB"];
+    expect(await createPairing(env, "0".repeat(64), a.device_id, () => ids.shift()!)).toBe("AAAA");
+    expect(await createPairing(env, "1".repeat(64), a.device_id, () => ids.shift()!)).toBe("BBBB");
   });
 
   it("401s without a token or with an unknown one", async () => {
@@ -65,29 +92,45 @@ describe("POST /v1/pair", () => {
     expect((await pair(code)).status).toBe(403);
   });
 
-  it("voids every outstanding code after five wrong tries", async () => {
+  it("voids a code after five wrong secrets, and only that code", async () => {
     const a = await claim();
-    const code = await pairing(a.token);
-    for (let i = 0; i < 5; i++) expect((await pair("WRNG-WRNG-WRNG")).status).toBe(403);
-    // The right code, now, is refused like a wrong one.
-    expect((await pair(code)).status).toBe(403);
-    // A fresh code works again.
-    expect((await pair(await pairing(a.token))).status).toBe(200);
+    const target = await pairing(a.token);
+    const other = await pairing(a.token);
+    for (let i = 0; i < 5; i++) {
+      const response = await pair(wrongSecret(target, i));
+      expect(response.status).toBe(403);
+      expect(await errorOf(response)).toBe("bad_pairing_code");
+    }
+    // The right secret, now, is refused like a wrong one...
+    expect((await pair(target)).status).toBe(403);
+    // ...and the other live code still works.
+    expect((await pair(other)).status).toBe(200);
   });
 
-  it("still takes the right code after four wrong tries", async () => {
+  it("still takes the right code after four wrong secrets", async () => {
     const a = await claim();
     const code = await pairing(a.token);
-    for (let i = 0; i < 4; i++) await pair("0000-0000-0000");
+    for (let i = 0; i < 4; i++) expect((await pair(wrongSecret(code, i))).status).toBe(403);
     expect((await pair(code)).status).toBe(200);
   });
 
-  it("counts an empty or absurd code as a wrong try", async () => {
+  it("never locks anything for a wrong id: 403, counted against no code", async () => {
     const a = await claim();
     const code = await pairing(a.token);
-    for (const wrong of ["", "x".repeat(100), 12345, null]) await postJson("/v1/pair", { code: wrong, device_label: LABEL_B });
-    await pair("NOPE");
-    expect((await pair(code)).status).toBe(403);
+    const taken = [idOf(code)];
+    for (let i = 0; i < 20; i++) expect((await pair(otherId(code, taken))).status).toBe(403);
+    expect((await env.DB.prepare("SELECT failures FROM pairings").first<{ failures: number }>())!.failures).toBe(0);
+    expect((await pair(code)).status).toBe(200);
+  });
+
+  it("refuses malformed codes alike (403) without counting them", async () => {
+    const a = await claim();
+    const code = await pairing(a.token);
+    for (const wrong of ["", "x".repeat(100), 12345, null, "NOPE", code.slice(0, -1), `${code}0`, `${idOf(code)}-UUUU-UUUU-UUUU`]) {
+      const response = await postJson("/v1/pair", { code: wrong, device_label: LABEL_B });
+      expect([wrong, response.status]).toEqual([wrong, 403]);
+    }
+    expect((await pair(code)).status).toBe(200);
   });
 
   it("does not count a bad label against the code (400, nothing consumed)", async () => {

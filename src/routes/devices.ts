@@ -1,7 +1,7 @@
 /** info, claim, pairings, pair, devices: who may talk to this server. */
 
 import { authenticate } from "../auth";
-import { newPairingCode, normalizePairingCode, sha256Hex, timingSafeEqualStrings } from "../crypto";
+import { formatPairingCode, fromHex, newPairingId, newPairingSecret, sha256, sha256Hex, splitPairingCode, timingSafeEqualStrings } from "../crypto";
 import {
   PAIRING_TTL_MS,
   consumePairing,
@@ -11,6 +11,7 @@ import {
   deviceById,
   isClaimed,
   listDevices,
+  livePairing,
   revokeDevice,
 } from "../db";
 import type { Env } from "../env";
@@ -66,9 +67,9 @@ export async function handleClaim(request: Request, env: Env): Promise<Response>
 export async function handleCreatePairing(request: Request, env: Env): Promise<Response> {
   const device = await authenticate(request, env);
   if (device instanceof Response) return device;
-  const code = newPairingCode();
-  await createPairing(env, await sha256Hex(normalizePairingCode(code)), device.device_id);
-  return json({ code, expires_s: PAIRING_TTL_MS / 1000 });
+  const secret = newPairingSecret();
+  const id = await createPairing(env, await sha256Hex(secret), device.device_id, newPairingId);
+  return json({ code: formatPairingCode(id, secret), expires_s: PAIRING_TTL_MS / 1000 });
 }
 
 export async function handlePair(request: Request, env: Env): Promise<Response> {
@@ -76,12 +77,21 @@ export async function handlePair(request: Request, env: Env): Promise<Response> 
   if (body instanceof Response) return body;
   const label = readLabel(body);
   if (label instanceof Response) return label;
-  const code = typeof body.code === "string" ? normalizePairingCode(body.code) : "";
-  // Wrong, used, expired and voided codes all get the same answer.
-  if (code.length === 0 || code.length > 64 || !(await consumePairing(env, await sha256Hex(code)))) {
-    await countPairingFailure(env);
-    return errorResponse(403, "bad_pairing_code", "That pairing code is wrong, used or expired. Make a new one on a paired Mac.");
+  // Every failure gets the same answer: malformed, unknown id, wrong secret,
+  // used, expired or voided.
+  const refused = (): Response =>
+    errorResponse(403, "bad_pairing_code", "That pairing code is wrong, used or expired. Make a new one on a paired Mac.");
+  const parts = typeof body.code === "string" && body.code.length <= 64 ? splitPairingCode(body.code) : null;
+  if (!parts) return refused();
+  // The id only finds the code; an id that finds none counts against nothing.
+  const pairing = await livePairing(env, parts.id);
+  if (!pairing) return refused();
+  const offered = await sha256(parts.secret);
+  if (!crypto.subtle.timingSafeEqual(offered, fromHex(pairing.secret_hash))) {
+    await countPairingFailure(env, parts.id);
+    return refused();
   }
+  if (!(await consumePairing(env, parts.id))) return refused();
   const created = await createDevice(env, label, false);
   if (!created) throw new Error("device insert failed");
   return json(created);

@@ -50,6 +50,18 @@ describe("PUT /v1/audio/{sha256}", () => {
     expect((await putAudio(a.token, sha.slice(1), data)).status).toBe(404);
     expect((await putAudio(UNKNOWN_TOKEN, sha, data)).status).toBe(401);
   });
+
+  it("413s a recording over 95 MB without reading it", async () => {
+    const a = await claim();
+    const sha = "b".repeat(64);
+    const response = await call("PUT", `/v1/audio/${sha}`, {
+      token: a.token,
+      body: bytesOf("x"),
+      headers: { "Content-Length": String(95 * 1024 * 1024 + 1) },
+    });
+    expect(response.status).toBe(413);
+    expect(await env.BLOBS.head(`audio/${sha}`)).toBeNull();
+  });
 });
 
 describe("GET / HEAD / DELETE /v1/audio/{sha256}", () => {

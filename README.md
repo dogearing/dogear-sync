@@ -22,8 +22,10 @@ One Cloudflare Worker, one R2 bucket (`BLOBS`), one D1 database (`DB`), zero run
    refuses a code shorter than 43 characters, and can be claimed with it only once.
 4. Give DogEar the Worker's address (`https://dogear-sync.<your-subdomain>.workers.dev`). The Mac
    claims the server with the setup code; after that, the code is no longer used.
-5. To add another Mac, make a pairing code on a Mac that already syncs, and type it on the new one. It
-   works once and lasts 10 minutes. After 5 wrong tries, every outstanding code stops working.
+5. To add another Mac, make a pairing code on a Mac that already syncs (`ABCD-EFGH-JKLM-NPQR`), and
+   type it on the new one. It works once and lasts 10 minutes. Its first group finds the code; the rest
+   is its secret, which the server keeps only as a hash. Five wrong secrets void that code (and only
+   that one); a code nobody made counts against nothing.
 
 ## What the server sees
 
@@ -71,25 +73,26 @@ an unknown or revoked token gets 401. Errors are `{"ok":false,"error":"…","mes
 |---|---|
 | `GET /v1/info` | `{"protocol":1,"claimed":bool}` |
 | `POST /v1/claim` | `{"setup_code","device_label"}` → `{"device_id","token"}`. 409 once claimed, 403 wrong code, 503 when `SETUP_CODE` is missing or under 43 characters. |
-| `POST /v1/pairings` | → `{"code":"XXXX-XXXX-XXXX","expires_s":600}` |
-| `POST /v1/pair` | `{"code","device_label"}` → `{"device_id","token"}`. 403 for a wrong, used, expired or voided code. |
+| `POST /v1/pairings` | → `{"code":"XXXX-XXXX-XXXX-XXXX","expires_s":600}`: a public id (first group, 20 bits) and a secret (60 bits). |
+| `POST /v1/pair` | `{"code","device_label"}` → `{"device_id","token"}`. 403 for a malformed, unknown, wrong, used, expired or voided code; 5 wrong secrets void that code. |
 | `GET /v1/devices` | `[{"device_id","device_label","created_ms","revoked","head"}]` |
 | `DELETE /v1/devices/{id}` | Revokes it. Its batches stay until a live Mac cleans them up. |
 | `GET` / `PUT /v1/meta` | `X-DogEar-Version`; `PUT` needs `If-Match: <version>` (0 for the first write), 412 on a mismatch, 428 without it. Up to 1 MB. |
 | `PUT /v1/log/{seq}` | Up to 8 MB. `seq` must be head + 1, else 409 `{"head":n}`. The same bytes again: 200; different bytes: 409. |
 | `GET /v1/heads` | `{"<device_id>":head,…}` |
 | `GET /v1/log/{device}/{seq}` | The batch; 410 once deleted after a snapshot. |
-| `PUT /v1/snapshot/{seq}` | Up to 256 MB, streamed; needs `Content-Length` (411). |
+| `PUT /v1/snapshot/{seq}` | Up to 95 MB (413 above), streamed; needs `Content-Length` (411). |
 | `GET /v1/snapshot/{device}` | The latest snapshot, `X-DogEar-Through: <seq>`. |
 | `DELETE /v1/log?through={seq}` | Deletes this Mac's batches up to `seq`, which a snapshot must cover (else 409). |
 | `PUT /v1/revoked/{device}/snapshot/{seq}`, `DELETE /v1/revoked/{device}/log?through={seq}` | The same, by a live Mac for a **revoked** one (403 while it is live). |
-| `PUT /v1/audio/{sha256}` | The SHA-256 of the body must match (400). Needs `Content-Length`. |
+| `PUT /v1/audio/{sha256}` | The SHA-256 of the body must match (400). Up to 95 MB; needs `Content-Length`. |
 | `GET` / `HEAD` / `DELETE /v1/audio/{sha256}` | |
 | `GET /v1/audio?after={sha256}&limit=` | `[{"sha256","size","uploaded_ms"}]`, by `sha256`; `limit` 1–1000, default 100. |
 
 R2 keys: `log/<device>/<seq, 12 digits>`, `snap/<device>/<seq>`, `audio/<sha256>`, `meta/<random>`.
 
-Cloudflare limits a request body to 100 MB on the Free and Pro plans, below the 256 MB snapshot cap.
+Snapshots and recordings are capped at 95 MB because Cloudflare limits a request body to 100 MB on the
+Free and Pro plans; a Mac with more to send splits it.
 
 ## Develop
 

@@ -135,7 +135,7 @@ describe("snapshots and DELETE /v1/log?through=", () => {
     expect(await json(response)).toMatchObject({ head: 5, snapshot_through: 4 });
   });
 
-  it("411s a snapshot without Content-Length, 413s one over 256 MB without reading it", async () => {
+  it("411s a snapshot without Content-Length, 413s one over 95 MB without reading it", async () => {
     const [a] = await fiveBatches();
     const stream = new ReadableStream<Uint8Array>({
       start(c) {
@@ -148,7 +148,7 @@ describe("snapshots and DELETE /v1/log?through=", () => {
     const huge = await call("PUT", "/v1/snapshot/5", {
       token: a.token,
       body: request.body,
-      headers: { "Content-Length": String(256 * 1024 * 1024 + 1) },
+      headers: { "Content-Length": String(95 * 1024 * 1024 + 1) },
     });
     expect(huge.status).toBe(413);
     expect((await env.BLOBS.list({ prefix: "snap/" })).objects).toHaveLength(0);

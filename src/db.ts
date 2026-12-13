@@ -135,40 +135,49 @@ export async function raiseLogFloor(env: Env, deviceId: string, through: number)
 export const PAIRING_TTL_MS = 10 * 60 * 1000;
 export const PAIRING_MAX_FAILURES = 5;
 
-export async function createPairing(env: Env, codeHash: string, createdBy: string): Promise<void> {
+/**
+ * Stores a new code under a fresh id, retrying while the id is taken by a
+ * live code (20 bits: rare, but possible). Returns the id it got.
+ */
+export async function createPairing(env: Env, secretHash: string, createdBy: string, newId: () => string): Promise<string> {
   const now = Date.now();
-  await env.DB.batch([
-    // Old codes are useless once used or expired: keep the table small.
-    env.DB.prepare("DELETE FROM pairings WHERE used_ms IS NOT NULL OR expires_ms <= ?1 OR failures >= ?2").bind(now, PAIRING_MAX_FAILURES),
-    env.DB.prepare("INSERT INTO pairings (code_hash, created_by, created_ms, expires_ms) VALUES (?1, ?2, ?3, ?4)").bind(
-      codeHash,
-      createdBy,
-      now,
-      now + PAIRING_TTL_MS,
-    ),
-  ]);
+  // Dead codes are useless; clearing them frees their ids.
+  await env.DB.prepare("DELETE FROM pairings WHERE used_ms IS NOT NULL OR expires_ms <= ?1 OR failures >= ?2").bind(now, PAIRING_MAX_FAILURES).run();
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const id = newId();
+    const r = await env.DB.prepare(
+      "INSERT INTO pairings (pairing_id, secret_hash, created_by, created_ms, expires_ms) VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT (pairing_id) DO NOTHING",
+    )
+      .bind(id, secretHash, createdBy, now, now + PAIRING_TTL_MS)
+      .run();
+    if (r.meta.changes === 1) return id;
+  }
+  throw new Error("no free pairing id");
+}
+
+/** A live code by its public id: unused, unexpired, under five wrong tries, made by a live device. */
+export async function livePairing(env: Env, id: string): Promise<{ secret_hash: string } | null> {
+  return env.DB.prepare(
+    "SELECT secret_hash FROM pairings WHERE pairing_id = ?1 AND used_ms IS NULL AND expires_ms > ?2 AND failures < ?3 AND created_by IN (SELECT device_id FROM devices WHERE revoked_ms IS NULL)",
+  )
+    .bind(id, Date.now(), PAIRING_MAX_FAILURES)
+    .first<{ secret_hash: string }>();
 }
 
 /** Uses up a live code atomically. True when this call is the one that used it. */
-export async function consumePairing(env: Env, codeHash: string): Promise<boolean> {
+export async function consumePairing(env: Env, id: string): Promise<boolean> {
   const now = Date.now();
   const row = await env.DB.prepare(
-    "UPDATE pairings SET used_ms = ?2 WHERE code_hash = ?1 AND used_ms IS NULL AND expires_ms > ?2 AND failures < ?3 AND created_by IN (SELECT device_id FROM devices WHERE revoked_ms IS NULL) RETURNING code_hash",
+    "UPDATE pairings SET used_ms = ?2 WHERE pairing_id = ?1 AND used_ms IS NULL AND expires_ms > ?2 AND failures < ?3 RETURNING pairing_id",
   )
-    .bind(codeHash, now, PAIRING_MAX_FAILURES)
+    .bind(id, now, PAIRING_MAX_FAILURES)
     .first();
   return row !== null;
 }
 
-/**
- * A wrong code counts against every outstanding code: `/v1/pair` takes no
- * token, so a wrong try cannot be pinned on one code, and counting it
- * everywhere is what makes "void after five wrong tries" bound a guesser.
- */
-export async function countPairingFailure(env: Env): Promise<void> {
-  await env.DB.prepare("UPDATE pairings SET failures = failures + 1 WHERE used_ms IS NULL AND expires_ms > ?1 AND failures < ?2")
-    .bind(Date.now(), PAIRING_MAX_FAILURES)
-    .run();
+/** A wrong secret counts against that code only; the fifth voids it. */
+export async function countPairingFailure(env: Env, id: string): Promise<void> {
+  await env.DB.prepare("UPDATE pairings SET failures = failures + 1 WHERE pairing_id = ?1 AND used_ms IS NULL").bind(id).run();
 }
 
 // ---------------------------------------------------------------------------

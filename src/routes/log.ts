@@ -11,7 +11,8 @@ import { bytes, errorResponse, json, notFound, readCapped } from "../http";
 import { deleteLogRange, logKey, snapKey, streamToR2 } from "../r2";
 
 export const LOG_CAP = 8 * 1024 * 1024;
-export const SNAPSHOT_CAP = 256 * 1024 * 1024;
+/** Under Cloudflare's 100 MB request-body limit on the Free and Pro plans. */
+export const SNAPSHOT_CAP = 95 * 1024 * 1024;
 
 const conflict = (message: string, row: HeadRow, extra?: Record<string, unknown>): Response =>
   errorResponse(409, "conflict", message, { head: row.head, ...extra });

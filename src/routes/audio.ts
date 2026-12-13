@@ -6,8 +6,8 @@ import type { Env } from "../env";
 import { badRequest, bytes, errorResponse, json, notFound } from "../http";
 import { audioKey, streamToR2 } from "../r2";
 
-/** As large as a snapshot. Cloudflare's own request-size limit (100 MB on Free and Pro) is lower. */
-export const AUDIO_CAP = 256 * 1024 * 1024;
+/** As large as a snapshot: under Cloudflare's 100 MB request-body limit on Free and Pro. */
+export const AUDIO_CAP = 95 * 1024 * 1024;
 export const SHA256_PATTERN = /^[0-9a-f]{64}$/;
 export const LIST_DEFAULT = 100;
 export const LIST_MAX = 1000;
