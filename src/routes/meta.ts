@@ -41,14 +41,16 @@ export async function handlePutMeta(request: Request, env: Env): Promise<Respons
   if (body instanceof Response) return body;
 
   // A fresh key per write: a writer that loses the race below never
-  // overwrites the winner's bytes.
+  // overwrites the winner's bytes. The key replaced stays until the next
+  // replace, so a GET that read the old row still finds it.
   const key = `meta/${toHex(randomBytes(16))}`;
   await env.BLOBS.put(key, body, { httpMetadata: { contentType: "application/octet-stream" } });
-  if (!(await swapMeta(env, expected, key, body.byteLength))) {
+  const swapped = await swapMeta(env, expected, key, body.byteLength);
+  if (!swapped) {
     await env.BLOBS.delete(key);
     return mismatch((await getMeta(env))?.version ?? 0);
   }
-  if (before) await env.BLOBS.delete(before.r2_key);
+  if (swapped.displaced) await env.BLOBS.delete(swapped.displaced);
   const version = expected + 1;
   return json({ version }, 200, { [VERSION]: String(version) });
 }

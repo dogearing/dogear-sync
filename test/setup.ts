@@ -5,7 +5,7 @@ import { beforeEach } from "vitest";
 // the pool's storage isolation, which has not always reset between `it()`s.
 beforeEach(async () => {
   await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);
-  await env.DB.batch(["pairings", "audio", "meta", "heads", "devices"].map((t) => env.DB.prepare(`DELETE FROM ${t}`)));
+  await env.DB.batch(["batches", "pairings", "audio", "meta", "heads", "devices"].map((t) => env.DB.prepare(`DELETE FROM ${t}`)));
   let cursor: string | undefined;
   do {
     const page = await env.BLOBS.list(cursor ? { cursor } : {});

@@ -78,18 +78,23 @@ an unknown or revoked token gets 401. Errors are `{"ok":false,"error":"…","mes
 | `GET /v1/devices` | `[{"device_id","device_label","created_ms","revoked","head"}]` |
 | `DELETE /v1/devices/{id}` | Revokes it. Its batches stay until a live Mac cleans them up. |
 | `GET` / `PUT /v1/meta` | `X-DogEar-Version`; `PUT` needs `If-Match: <version>` (0 for the first write), 412 on a mismatch, 428 without it. Up to 1 MB. |
-| `PUT /v1/log/{seq}` | Up to 8 MB. `seq` must be head + 1, else 409 `{"head":n}`. The same bytes again: 200; different bytes: 409. |
+| `PUT /v1/log/{seq}` | Up to 8 MB, with `X-DogEar-SHA256: <hex sha256 of the body>` (400 without it; 400 `sha256_mismatch` when the bytes differ). `seq` must be head + 1, else 409 `{"head":n}`. The same digest again: 200; a different one: 409. An accepted batch is never replaced. |
 | `GET /v1/heads` | `{"<device_id>":head,…}` |
-| `GET /v1/log/{device}/{seq}` | The batch; 410 once deleted after a snapshot. |
-| `PUT /v1/snapshot/{seq}` | Up to 95 MB (413 above), streamed; needs `Content-Length` (411). |
+| `GET /v1/log/{device}/{seq}` | The batch, with its `X-DogEar-SHA256`; 410 once deleted after a snapshot. |
+| `PUT /v1/snapshot/{seq}` | Up to 95 MB (413 above), streamed; needs `Content-Length` (411). `X-DogEar-SHA256` is optional; when sent, R2 checks it. |
 | `GET /v1/snapshot/{device}` | The latest snapshot, `X-DogEar-Through: <seq>`. |
-| `DELETE /v1/log?through={seq}` | Deletes this Mac's batches up to `seq`, which a snapshot must cover (else 409). |
+| `DELETE /v1/log?through={seq}` | Deletes this Mac's batches up to `seq`, which a snapshot must cover (else 409). A run cut short (a 500) is finished by sending it again. |
 | `PUT /v1/revoked/{device}/snapshot/{seq}`, `DELETE /v1/revoked/{device}/log?through={seq}` | The same, by a live Mac for a **revoked** one (403 while it is live). |
 | `PUT /v1/audio/{sha256}` | The SHA-256 of the body must match (400). Up to 95 MB; needs `Content-Length`. |
 | `GET` / `HEAD` / `DELETE /v1/audio/{sha256}` | |
 | `GET /v1/audio?after={sha256}&limit=` | `[{"sha256","size","uploaded_ms"}]`, by `sha256`; `limit` 1–1000, default 100. |
 
-R2 keys: `log/<device>/<seq, 12 digits>`, `snap/<device>/<seq>`, `audio/<sha256>`, `meta/<random>`.
+R2 keys: `log/<device>/<seq, 12 digits>/<sha256>`, `snap/<device>/<seq>/<random>`, `audio/<sha256>`,
+`meta/<random>`. D1 records which key is current; the snapshot and meta replaced last are kept until
+the next replace, so a read that started before a replace still finds its bytes.
+
+The Worker never hashes a body itself (the Free plan allows 10 ms of CPU per request): the digest a Mac
+sends is handed to R2, which refuses bytes that do not match.
 
 Snapshots and recordings are capped at 95 MB because Cloudflare limits a request body to 100 MB on the
 Free and Pro plans; a Mac with more to send splits it.

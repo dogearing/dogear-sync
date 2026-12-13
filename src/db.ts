@@ -16,11 +16,18 @@ export interface HeadRow {
   log_floor: number;
   snapshot_through: number | null;
   snapshot_size: number | null;
+  snapshot_key: string | null;
 }
 
 export interface MetaRow {
   version: number;
   r2_key: string;
+  size: number;
+}
+
+export interface BatchRow {
+  seq: number;
+  sha256: string;
   size: number;
 }
 
@@ -102,30 +109,67 @@ export async function allHeads(env: Env): Promise<Record<string, number>> {
 }
 
 export async function headOf(env: Env, deviceId: string): Promise<HeadRow | null> {
-  return env.DB.prepare("SELECT device_id, head, log_floor, snapshot_through, snapshot_size FROM heads WHERE device_id = ?1")
+  return env.DB.prepare(
+    "SELECT device_id, head, log_floor, snapshot_through, snapshot_size, snapshot_key FROM heads WHERE device_id = ?1",
+  )
     .bind(deviceId)
     .first<HeadRow>();
 }
 
-/** Moves a head from seq-1 to seq. False when someone else moved it first. */
-export async function advanceHead(env: Env, deviceId: string, seq: number): Promise<boolean> {
-  const r = await env.DB.prepare("UPDATE heads SET head = ?2 WHERE device_id = ?1 AND head = ?2 - 1").bind(deviceId, seq).run();
-  return r.meta.changes === 1;
+export async function batchRow(env: Env, deviceId: string, seq: number): Promise<BatchRow | null> {
+  return env.DB.prepare("SELECT seq, sha256, size FROM batches WHERE device_id = ?1 AND seq = ?2").bind(deviceId, seq).first<BatchRow>();
 }
 
-/** Records a newer (or the same) snapshot. False when a newer one is already recorded. */
-export async function recordSnapshot(env: Env, deviceId: string, through: number, size: number): Promise<boolean> {
-  const r = await env.DB.prepare(
-    "UPDATE heads SET snapshot_through = ?2, snapshot_size = ?3 WHERE device_id = ?1 AND (snapshot_through IS NULL OR snapshot_through <= ?2)",
-  )
-    .bind(deviceId, through, size)
-    .run();
-  return r.meta.changes === 1;
+/**
+ * Accepts batch `seq`: records its digest and moves the head from seq-1 to
+ * seq, in one transaction, both only while the head is still seq-1. False
+ * when someone else moved it first.
+ */
+export async function commitBatch(env: Env, deviceId: string, seq: number, sha: string, size: number): Promise<boolean> {
+  const [, moved] = await env.DB.batch([
+    env.DB.prepare(
+      "INSERT INTO batches (device_id, seq, sha256, size) SELECT ?1, ?2, ?3, ?4 WHERE EXISTS (SELECT 1 FROM heads WHERE device_id = ?1 AND head = ?2 - 1)",
+    ).bind(deviceId, seq, sha, size),
+    env.DB.prepare("UPDATE heads SET head = ?2 WHERE device_id = ?1 AND head = ?2 - 1").bind(deviceId, seq),
+  ]);
+  return moved?.meta.changes === 1;
 }
 
-/** Raises the deletion floor; never lowers it. */
-export async function raiseLogFloor(env: Env, deviceId: string, through: number): Promise<void> {
-  await env.DB.prepare("UPDATE heads SET log_floor = ?2 WHERE device_id = ?1 AND log_floor < ?2").bind(deviceId, through).run();
+/**
+ * Records a newer (or the same) snapshot under its new key. The key it
+ * replaces becomes the previous one, kept until the next replace so a GET
+ * that read the old row still finds it; the previous one before that is
+ * returned for deleting. The SELECT and UPDATE run in one transaction, so
+ * what is returned is exactly what this UPDATE displaced.
+ * Null when a newer snapshot is already recorded (nothing changed).
+ */
+export async function recordSnapshot(
+  env: Env,
+  deviceId: string,
+  through: number,
+  size: number,
+  key: string,
+): Promise<{ displaced: string | null } | null> {
+  const [before, updated] = await env.DB.batch([
+    env.DB.prepare("SELECT snapshot_prev_key FROM heads WHERE device_id = ?1").bind(deviceId),
+    env.DB.prepare(
+      "UPDATE heads SET snapshot_prev_key = snapshot_key, snapshot_key = ?4, snapshot_through = ?2, snapshot_size = ?3 WHERE device_id = ?1 AND (snapshot_through IS NULL OR snapshot_through <= ?2)",
+    ).bind(deviceId, through, size, key),
+  ]);
+  if (updated?.meta.changes !== 1) return null;
+  const row = (before?.results[0] ?? null) as { snapshot_prev_key: string | null } | null;
+  return { displaced: row?.snapshot_prev_key ?? null };
+}
+
+/**
+ * After the R2 objects are gone: forgets batches 1..through and raises the
+ * floor (never lowers it), in one transaction.
+ */
+export async function finishLogDelete(env: Env, deviceId: string, through: number): Promise<void> {
+  await env.DB.batch([
+    env.DB.prepare("DELETE FROM batches WHERE device_id = ?1 AND seq <= ?2").bind(deviceId, through),
+    env.DB.prepare("UPDATE heads SET log_floor = ?2 WHERE device_id = ?1 AND log_floor < ?2").bind(deviceId, through),
+  ]);
 }
 
 // ---------------------------------------------------------------------------
@@ -188,23 +232,31 @@ export async function getMeta(env: Env): Promise<MetaRow | null> {
   return env.DB.prepare("SELECT version, r2_key, size FROM meta WHERE id = 1").first<MetaRow>();
 }
 
-/** Moves meta from `expected` to `expected + 1`. False on a lost race. */
-export async function swapMeta(env: Env, expected: number, r2Key: string, size: number): Promise<boolean> {
+/**
+ * Moves meta from `expected` to `expected + 1`. The key replaced becomes the
+ * previous one (kept for a GET that read the old row); the previous one
+ * before that is returned for deleting, read in the same transaction.
+ * Null on a lost race.
+ */
+export async function swapMeta(env: Env, expected: number, r2Key: string, size: number): Promise<{ displaced: string | null } | null> {
   const now = Date.now();
-  const stmt =
-    expected === 0
-      ? env.DB.prepare("INSERT INTO meta (id, version, r2_key, size, updated_ms) VALUES (1, 1, ?1, ?2, ?3) ON CONFLICT (id) DO NOTHING").bind(
-          r2Key,
-          size,
-          now,
-        )
-      : env.DB.prepare("UPDATE meta SET version = version + 1, r2_key = ?1, size = ?2, updated_ms = ?3 WHERE id = 1 AND version = ?4").bind(
-          r2Key,
-          size,
-          now,
-          expected,
-        );
-  return (await stmt.run()).meta.changes === 1;
+  if (expected === 0) {
+    const r = await env.DB.prepare(
+      "INSERT INTO meta (id, version, r2_key, size, updated_ms) VALUES (1, 1, ?1, ?2, ?3) ON CONFLICT (id) DO NOTHING",
+    )
+      .bind(r2Key, size, now)
+      .run();
+    return r.meta.changes === 1 ? { displaced: null } : null;
+  }
+  const [before, updated] = await env.DB.batch([
+    env.DB.prepare("SELECT prev_r2_key FROM meta WHERE id = 1"),
+    env.DB.prepare(
+      "UPDATE meta SET version = version + 1, prev_r2_key = r2_key, r2_key = ?1, size = ?2, updated_ms = ?3 WHERE id = 1 AND version = ?4",
+    ).bind(r2Key, size, now, expected),
+  ]);
+  if (updated?.meta.changes !== 1) return null;
+  const row = (before?.results[0] ?? null) as { prev_r2_key: string | null } | null;
+  return { displaced: row?.prev_r2_key ?? null };
 }
 
 // ---------------------------------------------------------------------------

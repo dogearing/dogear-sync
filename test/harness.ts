@@ -59,8 +59,15 @@ export async function twoDevices(): Promise<[Device, Device]> {
 
 export const bytesOf = (text: string): Uint8Array => new TextEncoder().encode(text);
 
-export async function putLog(token: string, seq: number, data: Uint8Array): Promise<Response> {
-  return call("PUT", `/v1/log/${seq}`, sized(data, token));
+/** PUT /v1/log/{seq} as the client sends it: Content-Length and X-DogEar-SHA256 (of `data`, unless `sha` says otherwise). */
+export async function putLog(token: string, seq: number, data: Uint8Array, sha?: string): Promise<Response> {
+  return call("PUT", `/v1/log/${seq}`, sized(data, token, { "X-DogEar-SHA256": sha ?? (await sha256Hex(data)) }));
+}
+
+/** The R2 keys under a prefix, in order. */
+export async function keys(prefix: string): Promise<string[]> {
+  const { env } = await import("cloudflare:test");
+  return (await env.BLOBS.list({ prefix })).objects.map((o) => o.key);
 }
 
 export async function sha256Hex(data: Uint8Array): Promise<string> {

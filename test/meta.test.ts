@@ -28,8 +28,11 @@ describe("GET/PUT /v1/meta", () => {
     expect(second.status).toBe(200);
     expect(second.headers.get("X-DogEar-Version")).toBe("2");
     expect(await textOf(await call("GET", "/v1/meta", { token: a.token }))).toBe("wrapped key v2");
-    // Only the current version's bytes are kept.
-    expect((await env.BLOBS.list({ prefix: "meta/" })).objects).toHaveLength(1);
+    // The current version's bytes and the previous one's (for a GET that read the old row).
+    expect((await env.BLOBS.list({ prefix: "meta/" })).objects).toHaveLength(2);
+    expect((await putMeta(a.token, bytesOf("wrapped key v3"), "2")).status).toBe(200);
+    expect((await env.BLOBS.list({ prefix: "meta/" })).objects).toHaveLength(2);
+    expect(await textOf(await call("GET", "/v1/meta", { token: b.token }))).toBe("wrapped key v3");
   });
 
   it("412s a stale If-Match, and If-Match: 0 once meta exists", async () => {
@@ -42,6 +45,17 @@ describe("GET/PUT /v1/meta", () => {
       expect(await response.json()).toMatchObject({ error: "version_mismatch", version: 1 });
     }
     expect(await textOf(await call("GET", "/v1/meta", { token: a.token }))).toBe("v1");
+  });
+
+  it("keeps the replaced bytes readable until the next replace", async () => {
+    const a = await claim();
+    await putMeta(a.token, bytesOf("v1"), "0");
+    const v1Key = (await env.DB.prepare("SELECT r2_key FROM meta").first<{ r2_key: string }>())!.r2_key;
+    await putMeta(a.token, bytesOf("v2"), "1");
+    // A GET that read the row at v1 fetches v1's key now: still there.
+    expect(new TextDecoder().decode(await (await env.BLOBS.get(v1Key))!.arrayBuffer())).toBe("v1");
+    await putMeta(a.token, bytesOf("v3"), "2");
+    expect(await env.BLOBS.head(v1Key)).toBeNull();
   });
 
   it("412s If-Match other than 0 before anything was written", async () => {

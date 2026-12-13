@@ -119,12 +119,12 @@ describe("the deploy button", () => {
     assert.equal(PKG.scripts["db:migrations:apply"], "wrangler d1 migrations apply DB --remote");
   });
 
-  it("has numbered SQL migrations creating devices, pairings, heads, meta and audio", () => {
+  it("has numbered SQL migrations creating devices, pairings, heads, meta, audio and batches", () => {
     const files = readdirSync(path.join(root, "migrations")).filter((f) => f.endsWith(".sql"));
     assert.ok(files.length >= 1);
     for (const f of files) assert.match(f, /^\d{4}_[a-z0-9_]+\.sql$/);
     const sql = files.map((f) => read(`migrations/${f}`)).join("\n");
-    for (const table of ["devices", "pairings", "heads", "meta", "audio"]) assert.match(sql, new RegExp(`CREATE TABLE ${table} \\(`));
+    for (const table of ["devices", "pairings", "heads", "meta", "audio", "batches"]) assert.match(sql, new RegExp(`CREATE TABLE ${table} \\(`));
   });
 
   it("asks for SETUP_CODE, with no usable default, and says to paste DogEar's code", () => {

@@ -64,6 +64,34 @@ describe("PUT /v1/audio/{sha256}", () => {
   });
 });
 
+describe("an R2 object without its D1 row", () => {
+  it("reads as absent (HEAD/GET 404, not listed), and the next PUT writes the row", async () => {
+    const a = await claim();
+    const data = bytesOf("orphaned recording");
+    const sha = await sha256Hex(data);
+    // As if the put succeeded and recording the row failed.
+    await env.BLOBS.put(`audio/${sha}`, data, { sha256: sha });
+    expect((await call("HEAD", `/v1/audio/${sha}`, { token: a.token })).status).toBe(404);
+    expect((await call("GET", `/v1/audio/${sha}`, { token: a.token })).status).toBe(404);
+    expect(await (await call("GET", "/v1/audio", { token: a.token })).json()).toEqual([]);
+    // The Mac uploads it again: R2 already verified these bytes, so the row is written.
+    const put = await putAudio(a.token, sha, data);
+    expect(put.status).toBe(200);
+    expect((await call("HEAD", `/v1/audio/${sha}`, { token: a.token })).status).toBe(200);
+    expect(await (await call("GET", "/v1/audio", { token: a.token })).json()).toHaveLength(1);
+  });
+
+  it("uploads normally over an object R2 holds without a checksum", async () => {
+    const a = await claim();
+    const data = bytesOf("clip");
+    const sha = await sha256Hex(data);
+    await env.BLOBS.put(`audio/${sha}`, "not these bytes");
+    expect((await putAudio(a.token, sha, data)).status).toBe(200);
+    const got = await call("GET", `/v1/audio/${sha}`, { token: a.token });
+    expect(new TextDecoder().decode(await got.arrayBuffer())).toBe("clip");
+  });
+});
+
 describe("GET / HEAD / DELETE /v1/audio/{sha256}", () => {
   it("reads it back, answers HEAD without a body, deletes it", async () => {
     const [a, b] = await twoDevices();
